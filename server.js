@@ -1,0 +1,59 @@
+const express = require('express');
+const multer = require('multer');
+const path = require('path');
+const fs = require('fs');
+const cors = require('cors');
+require('dotenv').config();
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+// 配置持久化存储路径
+const UPLOAD_DIR = '/data/images';
+
+// 确保目录存在
+if (!fs.existsSync(UPLOAD_DIR)) {
+    console.log(`Creating upload directory: ${UPLOAD_DIR}`);
+    fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+}
+
+// 配置 Multer 存储
+const storage = multer.diskStorage({
+    destination: (req, file, cb) => {
+        cb(null, UPLOAD_DIR);
+    },
+    filename: (req, file, cb) => {
+        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+        cb(null, uniqueSuffix + path.extname(file.originalname));
+    }
+});
+
+const upload = multer({ storage: storage });
+
+app.use(cors());
+app.use(express.json());
+
+// 静态资源服务：将 /images 映射到 /data/images
+app.use('/images', express.static(UPLOAD_DIR));
+
+// 提供测试用的公共目录
+app.use(express.static('public'));
+
+// 上传接口
+app.post('/upload', upload.single('image'), (req, res) => {
+    if (!req.file) {
+        return res.status(400).json({ error: 'No file uploaded.' });
+    }
+
+    const imageUrl = `${req.protocol}://${req.get('host')}/images/${req.file.filename}`;
+    res.json({
+        message: 'Upload successful',
+        url: imageUrl,
+        filename: req.file.filename
+    });
+});
+
+app.listen(PORT, () => {
+    console.log(`Server is running on http://localhost:${PORT}`);
+    console.log(`Images are stored in: ${UPLOAD_DIR}`);
+});

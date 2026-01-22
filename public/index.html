@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Zeabur 图片上传测试</title>
+    <style>
+        body { font-family: sans-serif; max-width: 600px; margin: 40px auto; padding: 20px; line-height: 1.6; }
+        .upload-container { border: 2px dashed #ccc; padding: 20px; text-align: center; }
+        #preview { max-width: 100%; margin-top: 20px; display: none; }
+        .result { margin-top: 20px; word-break: break-all; }
+        a { color: #007bff; text-decoration: none; }
+    </style>
+</head>
+<body>
+    <h1>Zeabur 图片持久化存储测试</h1>
+    <div class="upload-container">
+        <input type="file" id="fileInput" accept="image/*">
+        <button onclick="uploadImage()">上传图片</button>
+    </div>
+
+    <div id="result" class="result"></div>
+    <img id="preview" alt="Preview">
+
+    <script>
+        async function uploadImage() {
+            const fileInput = document.getElementById('fileInput');
+            const resultDiv = document.getElementById('result');
+            const previewImg = document.getElementById('preview');
+
+            if (fileInput.files.length === 0) {
+                alert('请选择一个文件');
+                return;
+            }
+
+            const formData = new FormData();
+            formData.append('image', fileInput.files[0]);
+
+            resultDiv.innerText = '上传中...';
+
+            try {
+                const response = await fetch('/upload', {
+                    method: 'POST',
+                    body: formData
+                });
+
+                const result = await response.json();
+
+                if (response.ok) {
+                    resultDiv.innerHTML = `上传成功！<br>链接: <a href="${result.url}" target="_blank">${result.url}</a>`;
+                    previewImg.src = result.url;
+                    previewImg.style.display = 'block';
+                } else {
+                    resultDiv.innerText = '上传失败: ' + result.error;
+                }
+            } catch (error) {
+                resultDiv.innerText = '错误: ' + error.message;
+            }
+        }
+    </script>
+</body>
+</html>
