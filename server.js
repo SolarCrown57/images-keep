@@ -3,10 +3,12 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const cors = require('cors');
+const axios = require('axios');
 require('dotenv').config();
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const SOURCE_IMAGE_URL = process.env.SOURCE_IMAGE_URL;
 
 // 配置持久化存储路径
 const UPLOAD_DIR = '/data/images';
@@ -33,8 +35,51 @@ const upload = multer({ storage: storage });
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 
-// 静态资源服务：将 /images 映射到 /data/images
-app.use('/images', express.static(UPLOAD_DIR));
+// 透明代理与自动缓存路由
+app.get('/images/:filename', async (req, res) => {
+    const filename = req.params.filename;
+    const filePath = path.join(UPLOAD_DIR, filename);
+
+    // 1. 检查本地是否存在
+    if (fs.existsSync(filePath)) {
+        return res.sendFile(filePath);
+    }
+
+    // 2. 如果不存在且设置了 SOURCE_IMAGE_URL，尝试从源站抓取
+    if (SOURCE_IMAGE_URL) {
+        const sourceUrl = `${SOURCE_IMAGE_URL}/images/${filename}`;
+        console.log(`Image not found locally, proxying from: ${sourceUrl}`);
+        
+        try {
+            const response = await axios({
+                method: 'get',
+                url: sourceUrl,
+                responseType: 'stream'
+            });
+
+            // 保存到本地以实现持久化
+            const writer = fs.createWriteStream(filePath);
+            response.data.pipe(writer);
+
+            writer.on('finish', () => {
+                console.log(`Successfully cached image: ${filename}`);
+                res.sendFile(filePath);
+            });
+
+            writer.on('error', (err) => {
+                console.error(`Error saving image: ${err}`);
+                res.status(500).send('Error saving image');
+            });
+            
+            return;
+        } catch (error) {
+            console.error(`Failed to fetch image from source: ${error.message}`);
+        }
+    }
+
+    // 3. 如果都不行，返回 404
+    res.status(404).send('Image not found');
+});
 
 // 提供测试用的公共目录
 app.use(express.static('public'));

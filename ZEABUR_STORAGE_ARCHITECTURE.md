@@ -16,12 +16,16 @@
 
 ```mermaid
 graph TD
-    User([用户/前端应用]) -- "POST /api/upload (Multipart)" --> Express[Express Server]
-    Express -- "Auth Middleware (API Key)" --> Multer[Multer Middleware]
-    Multer -- "写入文件" --> Volume["Zeabur Volume (/data/images)"]
+    User([用户/前端应用]) -- "1. 访问 /images/:filename" --> Express[Express Server]
+    Express -- "2. 检查本地" --> Volume["Zeabur Volume (/data/images)"]
     
-    User -- "GET /images/:filename" --> Static[Express Static Service]
-    Static -- "读取文件" --> Volume
+    subgraph "透明代理与自动缓存 (Pull 模式)"
+        Express -- "3. 本地缺失 -> 请求源站" --> Source["Source (antigravity2api)"]
+        Source -- "4. 返回图片流" --> Express
+        Express -- "5. 写入并持久化" --> Volume
+    end
+    
+    Express -- "6. 返回给用户" --> User
 ```
 
 ## 3. 核心功能流程 (Core Workflows)
@@ -32,29 +36,32 @@ graph TD
 3. `Multer` 接收文件流，生成唯一文件名（如 `timestamp-random.jpg`），并将其写入挂载的 Volume 路径 `/data/images`。
 4. 服务器返回图片的完整访问 URL。
 
-### 3.2 图片访问流程
-1. 服务器配置静态资源目录，将挂载路径映射到 Web 路径。
-2. 用户通过 `https://<domain>.zeabur.app/images/<filename>` 即可直接查看图片。
-3. 由于文件存储在 Zeabur Volume 中，即使项目重新构建或部署，图片也不会丢失。
+### 3.2 图片访问与自动缓存流程 (Pull 模式)
+1. 用户访问 `https://<domain>.zeabur.app/images/<filename>`。
+2. 服务器检查本地 `/data/images` 目录下是否存在该文件。
+3. **命中**: 如果文件存在，直接返回文件流。
+4. **未命中**: 如果文件不存在且配置了 `SOURCE_IMAGE_URL`：
+    - 服务器向 `${SOURCE_IMAGE_URL}/images/<filename>` 发起请求。
+    - 下载成功的图片流同时返回给用户并异步写入 `/data/images`。
+5. **持久化**: 由于文件存储在 Zeabur Volume 中，即使项目重新构建或部署，已缓存的图片也不会丢失。
 
-### 3.3 Base64 图片上传流程 (新增)
+### 3.3 Base64 图片上传流程 (Push 模式)
 1. 客户端发送 `POST` 请求至 `/upload-base64`，Body 包含 `image` (Base64 字符串)。
 2. 服务器解析 Base64 数据，将其转换为二进制 Buffer。
 3. 服务器生成唯一文件名并写入 Volume。
 4. 返回图片的持久化 URL。
 
-## 4. 集成指南 (Integration Guide)
+## 4. 透明代理配置指南 (Pull Mode Guide)
 
-本项目可以作为 `antigravity2api-nodejs` 的持久化图床后端。
+本项目通过“透明代理”功能，在不修改源站（如 `antigravity2api-nodejs`）代码的情况下实现图片持久化。
 
-### 4.1 配置方式
-在 `antigravity2api-nodejs` 的环境变量或 `config.json` 中配置：
-- `IMAGE_HOSTING_URL`: 设置为本项目的部署地址（如 `https://your-img-hosting.zeabur.app`）。
+### 4.1 环境变量配置
+在 Zeabur 的服务设置中配置以下环境变量：
+- `SOURCE_IMAGE_URL`: 设置为 `antigravity2api-nodejs` 的公开访问地址（例如 `https://antigravity.zeabur.app`）。
 
-### 4.2 工作流程
-1. **生图**: `antigravity2api-nodejs` 调用生图接口（如 OpenAI DALL-E 3）。
-2. **上传**: 获取到临时 URL 或 Base64 数据后，`antigravity2api-nodejs` 将其上传至 `zeabur-img-hosting`。
-3. **返回**: 最终向终端用户返回由 `zeabur-img-hosting` 提供的持久化 URL。
+### 4.2 运行逻辑
+- 首次访问：图床本地无图 -> 从源站抓取 -> 保存到本地 -> 返回。
+- 后续访问：图床本地有图 -> 直接返回（秒开，且源站无压力）。
 
 ## 5. 安全性建议 (Security Recommendations)
 
@@ -110,34 +117,43 @@ zeabur-image-storage/
 
 ## 8. 关键代码片段规格 (Implementation Specs)
 
-### 8.1 静态服务配置
+### 8.1 透明代理逻辑实现
 ```javascript
-// src/index.js
-const express = require('express');
-const path = require('path');
-const app = express();
+app.get('/images/:filename', async (req, res) => {
+    const filename = req.params.filename;
+    const filePath = path.join(UPLOAD_DIR, filename);
 
-const VOLUME_PATH = process.env.ZEABUR_VOLUME_DIRECTORY || '/data';
-const IMAGES_DIR = path.join(VOLUME_PATH, 'images');
+    if (fs.existsSync(filePath)) {
+        return res.sendFile(filePath);
+    }
 
-// 映射 /images 路径到 Volume 中的目录
-app.use('/images', express.static(IMAGES_DIR));
-
-app.listen(process.env.PORT || 3000);
+    if (SOURCE_IMAGE_URL) {
+        const sourceUrl = `${SOURCE_IMAGE_URL}/images/${filename}`;
+        try {
+            const response = await axios({
+                method: 'get',
+                url: sourceUrl,
+                responseType: 'stream'
+            });
+            const writer = fs.createWriteStream(filePath);
+            response.data.pipe(writer);
+            writer.on('finish', () => res.sendFile(filePath));
+        } catch (error) {
+            res.status(404).send('Image not found');
+        }
+    } else {
+        res.status(404).send('Image not found');
+    }
+});
 ```
 
 ### 8.2 上传处理
 ```javascript
-// src/routes/upload.js
-const multer = require('multer');
 const storage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    cb(null, IMAGES_DIR);
-  },
-  filename: function (req, file, cb) {
+  destination: (req, file, cb) => cb(null, UPLOAD_DIR),
+  filename: (req, file, cb) => {
     const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
     cb(null, uniqueSuffix + path.extname(file.originalname));
   }
 });
-const upload = multer({ storage: storage });
 ```
