@@ -31,7 +31,7 @@ const storage = multer.diskStorage({
 const upload = multer({ storage: storage });
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '50mb' }));
 
 // 静态资源服务：将 /images 映射到 /data/images
 app.use('/images', express.static(UPLOAD_DIR));
@@ -51,6 +51,38 @@ app.post('/upload', upload.single('image'), (req, res) => {
         url: imageUrl,
         filename: req.file.filename
     });
+});
+
+// Base64 上传接口
+app.post('/upload-base64', (req, res) => {
+    const { image, ext } = req.body;
+
+    if (!image) {
+        return res.status(400).json({ error: 'No image data provided.' });
+    }
+
+    try {
+        // 移除 Base64 前缀 (如果存在)
+        const base64Data = image.replace(/^data:image\/\w+;base64,/, "");
+        const buffer = Buffer.from(base64Data, 'base64');
+        
+        const fileExt = ext || 'png';
+        const filename = `${Date.now()}-${Math.round(Math.random() * 1E9)}.${fileExt}`;
+        const filePath = path.join(UPLOAD_DIR, filename);
+
+        fs.writeFileSync(filePath, buffer);
+
+        const imageUrl = `${req.protocol}://${req.get('host')}/images/${filename}`;
+        
+        res.json({
+            message: 'Upload successful',
+            url: imageUrl,
+            filename: filename
+        });
+    } catch (error) {
+        console.error('Base64 upload error:', error);
+        res.status(500).json({ error: 'Failed to save image.' });
+    }
 });
 
 app.listen(PORT, () => {
